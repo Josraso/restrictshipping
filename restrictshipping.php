@@ -3,14 +3,16 @@ if (!defined('_PS_VERSION_')) {
     exit;
 }
 
+require_once dirname(__FILE__) . '/classes/RestrictshippingUpdater.php';
+
 class RestrictShipping extends Module
 {
     public function __construct()
     {
         $this->name = 'restrictshipping';
         $this->tab = 'shipping_logistics';
-        $this->version = '1.0.0';
-        $this->author = 'Custom Module';
+        $this->version = '1.1.0';
+        $this->author = 'josra';
         $this->need_instance = 0;
         $this->ps_versions_compliancy = array('min' => '1.6', 'max' => _PS_VERSION_);
         $this->bootstrap = true;
@@ -18,7 +20,7 @@ class RestrictShipping extends Module
         parent::__construct();
 
         $this->displayName = 'Restricción de Transportistas';
-        $this->description = 'Permite restringir transportistas por días de la semana.';
+        $this->description = 'Elige qué días de la semana se puede usar cada transportista. El día que un transportista no trabaja, no se ofrece al hacer el pedido y el cliente ve qué días está disponible. Útil para productos frescos, entregas sin fin de semana o rutas con días fijos.';
         $this->confirmUninstall = '¿Seguro que quieres desinstalar?';
     }
 
@@ -53,21 +55,48 @@ class RestrictShipping extends Module
         // Hook específico para interceptar cuando se selecciona un transportista
         $hooks_registered &= $this->registerHook('actionObjectCarrierUpdateAfter');
 
+        // Hooks del actualizador (aviso al servidor y gestor de módulos)
+        $hooks_registered &= $this->getUpdater()->registerHooks();
+
         return $hooks_registered;
     }
 
     public function uninstall()
     {
+        $this->getUpdater()->notifyUninstall();
+
         Configuration::deleteByName('RESTRICT_SHIPPING_ENABLED');
         Configuration::deleteByName('RESTRICT_SHIPPING_CARRIERS');
         Configuration::deleteByName('RESTRICT_SHIPPING_MESSAGE');
+        Configuration::deleteByName('RESTRICTSHIPPING_UPD_TS');
+        Configuration::deleteByName('RESTRICTSHIPPING_UPD_INFO');
+        Configuration::deleteByName('RESTRICTSHIPPING_UPD_SU');
+        Configuration::deleteByName('RESTRICTSHIPPING_UPD_LT');
         
         return parent::uninstall();
     }
 
+    public function getUpdater()
+    {
+        return new RestrictshippingUpdater($this);
+    }
+
+    /** Aviso periódico al servidor de actualizaciones (solo en el back-office) */
+    public function hookActionAdminControllerSetMedia($params)
+    {
+        $this->getUpdater()->maybePing();
+    }
+
+    /** PS 8.1+: la versión nueva aparece en Gestor de módulos > Actualizaciones */
+    public function hookActionListModules($params)
+    {
+        return $this->getUpdater()->getNativeModuleList();
+    }
+
     public function getContent()
     {
-        $output = '';
+        $updater = $this->getUpdater();
+        $output = $updater->processRequest();
 
         if (Tools::isSubmit('submit' . $this->name)) {
             $enabled = (bool)Tools::getValue('RESTRICT_SHIPPING_ENABLED');
@@ -97,7 +126,13 @@ class RestrictShipping extends Module
             $output .= $this->displayConfirmation('Configuración guardada correctamente.');
         }
 
-        return $output . $this->displayForm();
+        // El panel de actualizaciones va arriba si hay versión nueva y abajo si no
+        $info = $updater->getInfo();
+        $panel = $updater->renderPanel();
+
+        return !empty($info['update_available'])
+            ? $output . $panel . $this->displayForm()
+            : $output . $this->displayForm() . $panel;
     }
 
     public function displayForm()
